@@ -1,0 +1,117 @@
+# Dockerfile.railway — OpenClaw + Playwright/Chromium for Railway
+#
+# Key differences from the root Dockerfile:
+#  1. Chromium + Xvfb are ALWAYS baked in (no opt-in build arg needed)
+#  2. Uses gosu (Debian-compatible) to drop privileges at runtime
+#  3. An entrypoint script runs at container start to:
+#     a. Fix /home/node volume permissions (Railway mounts as root)
+#     b. Write a bootstrap openclaw.json on first boot so the gateway
+#        can start without "controlUi.allowedOrigins" error
+# ─────────────────────────────────────────────────────────────────────────────
+# Local build example:
+#   docker build -t openclaw-railway -f Dockerfile.railway .
+
+FROM node:22-bookworm@sha256:cd7bcd2e7a1e6f72052feb023c7f6b722205d3fcab7bbcbd2d1bfdab10b1e935
+
+# Install Bun (required for build scripts)
+RUN curl -fsSL https://bun.sh/install | bash
+ENV PATH="/root/.bun/bin:${PATH}"
+
+RUN corepack enable
+
+WORKDIR /app
+RUN chown node:node /app
+
+ARG OPENCLAW_DOCKER_APT_PACKAGES=""
+RUN if [ -n "$OPENCLAW_DOCKER_APT_PACKAGES" ]; then \
+      apt-get update && \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $OPENCLAW_DOCKER_APT_PACKAGES && \
+      apt-get clean && \
+      rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*; \
+    fi
+
+COPY --chown=node:node package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY --chown=node:node ui/package.json ./ui/package.json
+COPY --chown=node:node patches ./patches
+COPY --chown=node:node scripts ./scripts
+
+USER node
+# Reduce OOM risk on low-memory Railway instances during dependency installation.
+RUN NODE_OPTIONS=--max-old-space-size=2048 pnpm install --frozen-lockfile
+
+# ── Playwright + Chromium (always enabled for Railway) ────────────────────────
+# Installs Chromium + all OS deps + Xvfb so headless browser automation works
+# out-of-the-box.  Must run after pnpm install so playwright-core is available.
+# Also installs gosu for privilege dropping in the entrypoint.
+USER root
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        xvfb \
+        gosu \
+    && \
+    mkdir -p /home/node/.cache/ms-playwright && \
+    PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright \
+    node /app/node_modules/playwright-core/cli.js install --with-deps chromium && \
+    chown -R node:node /home/node/.cache/ms-playwright && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+USER node
+COPY --chown=node:node . .
+RUN pnpm build
+# Force pnpm for UI build (Bun may fail on ARM architectures)
+ENV OPENCLAW_PREFER_PNPM=1
+RUN pnpm ui:build
+
+# ── Entrypoint script ─────────────────────────────────────────────────────────
+# Written as root so it can fix volume ownership at startup.
+# Uses gosu (Debian-native privilege dropping tool, like su-exec).
+USER root
+RUN cat > /usr/local/bin/openclaw-entrypoint.sh << 'ENTRYPOINT_EOF'
+#!/bin/bash
+set -e
+
+STATE_DIR="${OPENCLAW_STATE_DIR:-/home/node/.openclaw}"
+WORKSPACE_DIR="${OPENCLAW_WORKSPACE_DIR:-/home/node/workspace}"
+CONFIG_FILE="${STATE_DIR}/openclaw.json"
+
+echo "[entrypoint] Ensuring state directories exist..."
+mkdir -p "$STATE_DIR" "$WORKSPACE_DIR"
+
+echo "[entrypoint] Fixing directory ownership for node user..."
+chown -R node:node "$STATE_DIR" "$WORKSPACE_DIR" 2>/dev/null || true
+
+echo "[entrypoint] Writing bootstrap config if missing..."
+if [ ! -f "$CONFIG_FILE" ]; then
+    cat > "$CONFIG_FILE" << 'CONFIG_EOF'
+{
+  "gateway": {
+    "controlUi": {
+      "dangerouslyAllowHostHeaderOriginFallback": true
+    }
+  }
+}
+CONFIG_EOF
+    chown node:node "$CONFIG_FILE"
+    echo "[entrypoint] Bootstrap config written to $CONFIG_FILE"
+else
+    echo "[entrypoint] Config already exists at $CONFIG_FILE"
+fi
+
+echo "[entrypoint] Starting OpenClaw gateway as node user..."
+exec gosu node node /app/openclaw.mjs gateway --allow-unconfigured --bind lan --port "${PORT:-8080}"
+ENTRYPOINT_EOF
+
+RUN chmod +x /usr/local/bin/openclaw-entrypoint.sh
+
+ENV NODE_ENV=production
+ENV PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright
+ENV PORT=8080
+ENV OPENCLAW_STATE_DIR=/home/node/.openclaw
+ENV OPENCLAW_WORKSPACE_DIR=/home/node/workspace
+ENV OPENCLAW_PREFER_PNPM=1
+
+# Run entrypoint as root so it can fix volume permissions, then drops to node
+USER root
+
+ENTRYPOINT ["/usr/local/bin/openclaw-entrypoint.sh"]

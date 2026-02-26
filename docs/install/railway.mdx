@@ -38,6 +38,7 @@ Then open:
 - Web setup wizard at `/setup` (no terminal commands)
 - Persistent storage via Railway Volume (`/data`) so config/credentials/workspace survive redeploys
 - Backup export at `/setup/export` to migrate off Railway later
+- **Playwright + Chromium** baked into the Railway image — browser automation works without any extra steps (see below)
 
 ## Required Railway settings
 
@@ -62,6 +63,9 @@ Set these variables on the service:
 - `OPENCLAW_STATE_DIR=/data/.openclaw` (recommended)
 - `OPENCLAW_WORKSPACE_DIR=/data/workspace` (recommended)
 - `OPENCLAW_GATEWAY_TOKEN` (recommended; treat as an admin secret)
+- `PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright` (required for browser tool; see below)
+
+A fully annotated reference is in [`.railway.env.example`](https://github.com/openclaw/openclaw/blob/main/.railway.env.example) in the repo root.
 
 ## Setup flow
 
@@ -97,3 +101,54 @@ Download a backup at:
 - `https://<your-railway-domain>/setup/export`
 
 This exports your OpenClaw state + workspace so you can migrate to another host without losing config or memory.
+
+## Browser automation (Playwright + Chromium)
+
+The Railway deployment uses `Dockerfile.railway` which **always bakes Playwright + Chromium + Xvfb** into the image at build time.
+This is different from the generic `Dockerfile` (where the browser layer is opt-in via `OPENCLAW_INSTALL_BROWSER=1`).
+
+### Why it is baked in
+
+Railway containers run as a non-root user and the filesystem outside `/data` is read-only at runtime.
+Playwright's on-demand browser download (which runs on first use) would try to write to `/home/node/.cache/` at start-up and fail unless the directory is already populated.
+Baking it in at build time avoids:
+
+- The 60-90 s download delay on every cold start
+- Potential download failures due to network egress limits or read-only paths
+
+### What is installed
+
+| Package | Version/source |
+| ------- | -------------- |
+| Chromium | latest stable via `playwright-core install --with-deps chromium` |
+| Xvfb | system package — provides a virtual display for headless Chromium |
+| All OS deps | installed by `playwright install --with-deps` (fonts, libs, etc.) |
+
+### Required Railway variable
+
+Add this to **Railway → Service → Variables**:
+
+```
+PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright
+```
+
+This tells Playwright (and `playwright-core`) exactly where the pre-installed browsers live so it skips any download check at runtime.
+
+### Testing browser access
+
+After deploy, open the Control UI (`https://<your-railway-domain>/openclaw`) and send:
+
+```
+@browser go to https://example.com and summarise the page
+```
+
+A successful response confirms Chromium is working.
+
+### Troubleshooting
+
+| Symptom | Fix |
+| ------- | --- |
+| `browserType.launch: Executable doesn't exist` | Check that `PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright` is set in Railway Variables |
+| `error while loading shared libraries` | Rebuild the Railway service — the `--with-deps` step may not have run; force a redeploy from source |
+| Chromium crashes with exit code 127 | Xvfb is not running — confirm the `Dockerfile.railway` build completed successfully; look for `xvfb` in Railway build logs |
+| Slow first response (~90 s) | You may be using the generic `Dockerfile` without the browser baked in — switch to `Dockerfile.railway` |

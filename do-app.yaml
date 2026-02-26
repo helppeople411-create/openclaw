@@ -1,0 +1,95 @@
+# OpenClaw — Digital Ocean App Platform spec
+# Docs: https://docs.digitalocean.com/products/app-platform/reference/app-spec/
+#
+# Deploy with:
+#   doctl apps create --spec do-app.yaml
+#
+# Or point the DO dashboard at this repo and select this file as the app spec.
+#
+# ── What this does ────────────────────────────────────────────────────────────
+# Builds from Dockerfile.railway which:
+#   1. Installs Node 22 + pnpm + Playwright/Chromium + Xvfb
+#   2. Runs an entrypoint (root) that writes bootstrap openclaw.json,
+#      fixes volume permissions, then drops to the 'node' user via gosu
+#   3. Starts the OpenClaw gateway on PORT (default 8080)
+#
+# Unlike Railway, DO App Platform fully honours the Docker ENTRYPOINT,
+# so no startCommand hacks are needed.
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: openclaw
+
+services:
+- name: openclaw-gateway
+
+  # ── Source ─────────────────────────────────────────────────────────────────
+  # Option A (recommended): build from GitHub repo
+  github:
+    repo: openclaw/openclaw
+    branch: main          # change to genspark_ai_developer while testing
+    deploy_on_push: true
+
+  dockerfile_path: Dockerfile.railway   # custom Dockerfile with Playwright baked in
+
+  # ── Runtime ────────────────────────────────────────────────────────────────
+  http_port: 8080
+  instance_size_slug: basic-s          # 1 vCPU / 1 GB RAM — min for Chromium
+  instance_count: 1
+
+  # ── Health check ───────────────────────────────────────────────────────────
+  # DO waits initial_delay_seconds before the first probe, giving the gateway
+  # the ~30-40 s it needs to start Playwright and bind the port.
+  health_check:
+    http_path: /health
+    initial_delay_seconds: 60
+    period_seconds: 30
+    timeout_seconds: 15
+    success_threshold: 1
+    failure_threshold: 3
+
+  # ── Environment variables ──────────────────────────────────────────────────
+  # Secrets (type: SECRET) are encrypted at rest; set real values via:
+  #   doctl apps update <app-id> --spec do-app.yaml
+  # or the DO dashboard → App → Settings → Environment Variables.
+  envs:
+  # Core
+  - key: NODE_ENV
+    value: production
+  - key: PORT
+    value: "8080"
+  - key: NODE_OPTIONS
+    value: "--max-old-space-size=1536"
+
+  # Gateway auth — CHANGE THESE before deploying
+  - key: OPENCLAW_GATEWAY_TOKEN
+    value: "change-me-to-a-long-random-token"
+    type: SECRET
+  - key: SETUP_PASSWORD
+    value: "change-me-to-a-strong-password"
+    type: SECRET
+
+  # State & workspace — persisted to the attached volume
+  - key: OPENCLAW_STATE_DIR
+    value: /data/.openclaw
+  - key: OPENCLAW_WORKSPACE_DIR
+    value: /data/workspace
+
+  # Playwright — points to the browsers baked in by Dockerfile.railway
+  - key: PLAYWRIGHT_BROWSERS_PATH
+    value: /home/node/.cache/ms-playwright
+
+  # pnpm preferred for UI build (Bun can fail on some arches)
+  - key: OPENCLAW_PREFER_PNPM
+    value: "1"
+
+  # ── Persistent volume ──────────────────────────────────────────────────────
+  # Stores openclaw.json, workspace files, logs, and plugin data across deploys.
+  # Requires basic-s or larger (basic-xxs does NOT support volumes).
+  volumes:
+  - name: openclaw-data
+    mount_path: /data
+    size: 5Gi
+
+  # ── Routes ─────────────────────────────────────────────────────────────────
+  routes:
+  - path: /

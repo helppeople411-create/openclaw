@@ -1,0 +1,45 @@
+# OpenClaw Railway deployment configuration
+# Docs: https://docs.openclaw.ai/install/railway
+#
+# ── Browser / Playwright support ────────────────────────────────────────────
+# Set OPENCLAW_INSTALL_BROWSER=1 in Railway Variables to bake Chromium + Xvfb
+# into the image at build time (~300 MB extra).  This eliminates the 60-90 s
+# Playwright first-run download and is required for the `browser` tool on
+# Railway (no writable /root at runtime and no external download allowed).
+#
+# All other variables are documented in .railway.env.example.
+# ────────────────────────────────────────────────────────────────────────────
+
+[build]
+builder = "dockerfile"
+# Dockerfile.railway always bakes Playwright + Chromium in at build time.
+# This avoids the 60-90 s runtime download and works on Railway's read-only
+# container filesystem.  Switch back to "Dockerfile" and set the build arg
+# OPENCLAW_INSTALL_BROWSER=1 if you prefer to control browser inclusion via
+# Railway Variables instead.
+dockerfilePath = "Dockerfile.railway"
+
+[deploy]
+# Start the Gateway bound to all interfaces so Railway's HTTP proxy can reach
+# it.  --allow-unconfigured lets the container boot before you finish the
+# web wizard at /setup.
+startCommand = "node openclaw.mjs gateway --allow-unconfigured --bind lan --port ${PORT:-8080}"
+healthcheckPath = "/health"
+healthcheckTimeout = 60
+restartPolicyType = "on_failure"
+restartPolicyMaxRetries = 3
+
+[[services]]
+internalPort = 8080
+protocol = "TCP"
+
+[[services.ports]]
+port = 443
+handlers = ["tls", "http"]
+
+[[services.ports]]
+port = 80
+handlers = ["http"]
+
+[services.http]
+forceHttps = true

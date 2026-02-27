@@ -253,3 +253,19 @@
   - `node --import tsx scripts/release-check.ts`
   - `pnpm release:check`
   - `pnpm test:install:smoke` or `OPENCLAW_INSTALL_SMOKE_SKIP_NONROOT=1 pnpm test:install:smoke` for non-root smoke path.
+
+## Cursor Cloud specific instructions
+
+- **Node 22 + pnpm 10.23** are pre-installed. No additional system dependencies required for core dev.
+- **Dependency install**: `pnpm install` from repo root; handles workspace packages (root + `ui/` + `extensions/*` + `packages/*`).
+- **Build**: `pnpm ui:build` (Control UI, needed once) then `pnpm build` (TypeScript → `dist/`).
+- **Lint/format**: `pnpm check` (runs `oxfmt --check`, `tsgo`, `oxlint --type-aware`, plus custom lint scripts). Fix formatting with `pnpm format:fix`.
+- **Tests**: `pnpm test` runs the full parallel test suite (600+ files). On memory-constrained VMs, use `OPENCLAW_TEST_PROFILE=low OPENCLAW_TEST_SERIAL_GATEWAY=1 pnpm test`. For targeted runs: `npx vitest run --config vitest.unit.config.ts -- <file>`.
+- **Full test suite takes >10 min** on Cloud VMs; for quick validation run a targeted subset or `pnpm test:fast`.
+- **Gateway (dev)**: `OPENCLAW_SKIP_CHANNELS=1 node dist/entry.js --dev gateway --port 19001 --force`. Requires `pnpm build` first. Gateway takes ~5s to start listening. Control UI served at `http://127.0.0.1:19001/`. Auth token auto-generated on first run; use `pnpm openclaw --dev dashboard` to get the authenticated URL.
+- **Gateway (watch mode)**: `pnpm gateway:watch` auto-rebuilds on TS changes.
+- **CLI in dev**: `pnpm openclaw <command>` (uses tsx). First run auto-builds if dist is stale (~10s).
+- **No external databases or services required** — all state is file-based under `~/.openclaw/` (or `~/.openclaw-dev/` in dev profile).
+- **Channel tokens (Telegram, Discord, etc.) and AI provider API keys are optional** for development. The gateway starts without them; `OPENCLAW_SKIP_CHANNELS=1` skips channel startup entirely.
+- **`ss` command is not available** on Cloud VMs; use `curl` to verify ports instead.
+- **Pre-commit hooks**: configured via `git-hooks/pre-commit` (runs oxlint + oxfmt on staged files). Set up automatically by `pnpm install` via the `prepare` script.
